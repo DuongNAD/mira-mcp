@@ -39,7 +39,8 @@ export function formatZodErrors(issues: z.ZodIssue[], schemaShape?: Record<strin
 const ID = String.raw`[\p{L}_][\p{L}\p{N}\p{M}_]*`;
 const IDENT = new RegExp(`^${ID}$`, "u");
 const EXPR = new RegExp(String.raw`^(len\(\s*${ID}\s*\)|${ID})$`, "u");
-const FOCUS_NAME = new RegExp(`^(<module>|${ID})$`, "u");
+// Java adds `$` to identifiers and the special methods <init> (constructors) and <clinit> (static initialisers).
+const FOCUS_NAME = new RegExp(String.raw`^(<module>|<init>|<clinit>|[\p{L}_$][\p{L}\p{N}\p{M}_$]*)$`, "u");
 
 const ident = z.string().regex(IDENT, "phải là tên biến Python hợp lệ");
 const expr = z
@@ -50,27 +51,44 @@ const expr = z
 /* ───────── mira_record parameters ───────── */
 
 export const recordShape = {
-  file: z.string().min(1).optional().describe("Path to the .py file to trace (absolute or relative). Optional when `lab` is given"),
+  file: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Path to the .py or .java file to trace (absolute or relative). Optional when `lab` is given"),
   lab: z.string().min(1).optional().describe("Path to an Orion lab folder: traces <lab>/<entry> from lab.json and labels events with its subject/module"),
   call: z
     .string()
     .min(1)
     .max(2000)
     .optional()
-    .describe("Python expression evaluated after the module is imported, e.g. tong_chu_so(-4567). Exactly one of call / script"),
-  script: z.boolean().optional().describe("Run the file as __main__ instead of `call`. Exactly one of call / script"),
+    .describe(
+      "Expression to evaluate: Python after the module is imported, e.g. tong_chu_so(-4567); Java inside the first class of the file, e.g. check(\"Bearer abc\"). Exactly one of call / script",
+    ),
+  script: z
+    .boolean()
+    .optional()
+    .describe("Run the whole program instead of `call` (Python: as __main__; Java: main of the first class). Exactly one of call / script"),
   focus: z
     .array(z.string())
     .max(50)
     .optional()
-    .describe("Function names to trace (default: every function in the file, plus module-level code when script)"),
+    .describe(
+      "Function names to trace (default: every function in the file, plus module-level code when script). Java: method names, <init> for constructors, <clinit> for static initialisers",
+    ),
   probes: z
     .record(z.string(), z.string().min(1).max(500))
     .optional()
     .describe("{name: python_expression} evaluated in the frame at each traced line; errors give null"),
-  stdin: z.string().max(100_000).optional().describe("Text fed to input()"),
+  stdin: z.string().max(100_000).optional().describe("Text fed to input() (Python) or System.in (Java)"),
+  classpath: z
+    .union([z.string().min(1).max(20_000), z.array(z.string().min(1).max(2000)).max(200)])
+    .optional()
+    .describe(
+      "Java only: jars and class folders the program needs, as a list or one string joined by the path separator. Relative paths are taken from the file's folder; folder/* means every jar in it; group:artifact:version is read from the local Maven repository (~/.m2/repository)",
+    ),
   max_steps: z.number().int().min(1).max(20_000).optional().describe("Maximum recorded line events (default 2000, hard cap 20000)"),
-  timeout_sec: z.number().min(1).max(120).optional().describe("Time box in seconds (default 10, max 120)"),
+  timeout_sec: z.number().min(1).max(120).optional().describe("Time box in seconds (default 10 for Python, 30 for Java; max 120)"),
   out_dir: z.string().min(1).optional().describe("Output folder (default <file dir>/mira/<slug>/)"),
   name: z.string().min(1).max(100).optional().describe("Optional label stored in the trace"),
 };
@@ -151,7 +169,14 @@ export interface Trace {
   call?: string;
   script?: boolean;
   created: string;
-  python: string;
+  /** "java" for Java traces; absent for Python */
+  lang?: "java";
+  /** Python version (Python traces) */
+  python?: string;
+  /** Java version (Java traces) */
+  java?: string;
+  /** resolved classpath entries (Java traces) */
+  classpath?: string[];
   focus: string[];
   steps: TraceEvent[];
   result?: string;

@@ -6,7 +6,7 @@ import { basename } from "node:path";
 import { type AuroraSlide, buildPlayer } from "./build.js";
 import { highlightSource } from "./highlight.js";
 import { fromVal, parsePy, valuesEqual } from "./player/compare.js";
-import { type Accumulator, defaultOutDir, findAccumulators, nextInFrame, recordTrace, resolveTarget } from "./record.js";
+import { type Accumulator, defaultOutDir, findAccumulators, langOf, nextInFrame, recordTrace, resolveTarget } from "./record.js";
 import { type BuildSpecInput, type DrillParams, DrillParamsSchema, type Trace, drillShape, formatZodErrors } from "./schema.js";
 import { closest, truncate } from "./util.js";
 import { readFile } from "node:fs/promises";
@@ -427,6 +427,11 @@ export async function runDrill(rawInput: unknown): Promise<DrillResult> {
   }
   const input: DrillParams = parsed.data;
   const target = await resolveTarget(input.file, input.lab);
+  if (langOf(target.file) === "java") {
+    return failDrill(
+      `mira_drill chỉ làm việc với tệp Python. Với ${basename(target.file)}, dùng mira_record { file, call } rồi tự viết stops cho mira_build.`,
+    );
+  }
   const source = (await readFile(target.file, "utf8")).replace(/^﻿/, "").split(/\r\n|\r|\n/);
   if (source[source.length - 1] === "") source.pop();
   const functions = parsePyFunctions(source);

@@ -170,6 +170,35 @@ function nameHint(name: string, known: Set<string>): string {
 }
 
 const LISTISH = new Set(["list", "tuple", "deque", "ndarray", "set", "frozenset"]);
+
+/** Java types recorded by the Java tracer, mapped to the Python kinds the viz checks below speak about. */
+const JAVA_KINDS: Record<string, string> = {
+  ArrayList: "list",
+  "Arrays$ArrayList": "list",
+  "ImmutableCollections$ListN": "list",
+  "ImmutableCollections$List12": "list",
+  Vector: "list",
+  Stack: "list",
+  PriorityQueue: "list",
+  LinkedList: "deque",
+  ArrayDeque: "deque",
+  HashMap: "dict",
+  LinkedHashMap: "dict",
+  TreeMap: "dict",
+  "ImmutableCollections$MapN": "dict",
+  "ImmutableCollections$Map1": "dict",
+  HashSet: "set",
+  LinkedHashSet: "set",
+  TreeSet: "set",
+  "ImmutableCollections$SetN": "set",
+  "ImmutableCollections$Set12": "set",
+};
+
+/** Kind of a recorded type name: Java arrays (int[], String[][]) are lists; Python names pass through. */
+function kindOf(type: string): string {
+  if (type.endsWith("[]")) return "list";
+  return JAVA_KINDS[type] ?? type;
+}
 const VIZ_TYPES: Record<string, { want: Set<string>; label: string }> = {
   array: { want: new Set(["list", "tuple", "deque", "ndarray"]), label: "danh sách" },
   stack: { want: new Set(["list", "tuple", "deque"]), label: "danh sách" },
@@ -251,7 +280,7 @@ export async function planBuild(rawSpec: unknown, opts: PlanOptions = {}): Promi
       checkName(`${where}.var`, z.var);
       const t = VIZ_TYPES[z.kind];
       const seen = types.get(z.var);
-      if (t && seen && ![...seen].some((x) => t.want.has(x))) {
+      if (t && seen && ![...seen].some((x) => t.want.has(kindOf(x)))) {
         warnings.push(`${where}.var: "${z.var}" có kiểu ${[...seen].join("/")}, ${z.kind} cần ${t.label}.`);
       }
     }
@@ -264,7 +293,7 @@ export async function planBuild(rawSpec: unknown, opts: PlanOptions = {}): Promi
       }
       if (z.var) {
         const seen = types.get(z.var);
-        if (seen && ![...seen].some((x) => LISTISH.has(x))) warnings.push(`${where}.var: "${z.var}" cần là danh sách 2 chiều.`);
+        if (seen && ![...seen].some((x) => LISTISH.has(kindOf(x)))) warnings.push(`${where}.var: "${z.var}" cần là danh sách 2 chiều.`);
       }
     }
     if (z.kind === "graph") {
@@ -321,7 +350,7 @@ export async function planBuild(rawSpec: unknown, opts: PlanOptions = {}): Promi
       file: basename(trace.file),
       ...(trace.call ? { call: trace.call } : {}),
       ...(trace.script ? { script: true } : {}),
-      python: trace.python,
+      ...(trace.lang === "java" ? { lang: "java" as const, java: trace.java ?? "" } : { python: trace.python ?? "" }),
       created: trace.created,
       theme: spec.theme ?? "dark",
       autoplayMs: spec.autoplay_ms ?? 600,
@@ -332,7 +361,7 @@ export async function planBuild(rawSpec: unknown, opts: PlanOptions = {}): Promi
     funcs: compact.funcs,
     steps: compact.steps,
     source: trace.source,
-    hl: highlightLines(trace.source),
+    hl: highlightLines(trace.source, trace.lang === "java" ? "java" : "python"),
     narration,
     stdout: trace.stdout,
     ...(trace.result !== undefined ? { result: trace.result } : {}),

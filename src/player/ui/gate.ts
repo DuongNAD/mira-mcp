@@ -39,6 +39,10 @@ const PLACEHOLDER: Record<string, string> = {
   value: "Gõ giá trị Python, ví dụ 7, [1, 2], 'abc', True",
   line: "Gõ số dòng, ví dụ 12",
 };
+const PLACEHOLDER_JAVA: Record<string, string> = {
+  value: 'Gõ giá trị Java, ví dụ 7, [1, 2], "abc", true, null',
+  line: "Gõ số dòng, ví dụ 12",
+};
 
 export class Gate {
   readonly el: HTMLElement;
@@ -51,7 +55,8 @@ export class Gate {
   private input: HTMLInputElement | undefined;
   private busy = false;
 
-  constructor() {
+  /** `lang`: language of the trace ("java" changes the input hint; absent means Python). */
+  constructor(private readonly lang?: string) {
     this.head = h("div", { class: "gate-head" });
     this.question = h("p", { class: "gate-q" });
     this.body = h("div", { class: "gate-body" });
@@ -108,7 +113,7 @@ export class Gate {
         autocomplete: "off",
         autocapitalize: "off",
         spellcheck: "false",
-        placeholder: PLACEHOLDER[stop.kind] ?? "",
+        placeholder: (this.lang === "java" ? PLACEHOLDER_JAVA : PLACEHOLDER)[stop.kind] ?? "",
         "aria-label": "Dự đoán của bạn",
       });
       input.addEventListener("keydown", (e) => {

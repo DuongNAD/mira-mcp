@@ -10,7 +10,8 @@
  *
  * Pass 1 bundles the browser player (src/player/main.ts -> iife, src/player/player.css) in memory.
  * Pass 2 bundles src/index.ts; the plugin below serves `virtual:player-js` and `virtual:player-css`
- * as text modules built by pass 1, so the generated pages are fully self-contained.
+ * as text modules built by pass 1, so the generated pages are fully self-contained, and `virtual:java-tracer`
+ * as the text of src/MiraJavaTracer.java (written to a temp folder and run by mira_record for .java files).
  */
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -184,9 +185,15 @@ log(`player: js ${(playerJs.length / 1024).toFixed(1)} KB, css+fonts ${(playerCs
 const virtualPlayer = {
   name: "mira-virtual-player",
   setup(b) {
-    b.onResolve({ filter: /^virtual:player-(js|css)$/ }, (a) => ({ path: a.path, namespace: "mira-virtual" }));
+    b.onResolve({ filter: /^virtual:(player-(js|css)|java-tracer)$/ }, (a) => ({ path: a.path, namespace: "mira-virtual" }));
     b.onLoad({ filter: /.*/, namespace: "mira-virtual" }, (a) => ({
-      contents: `export default ${JSON.stringify(a.path.endsWith("js") ? playerJs : playerCss)};`,
+      contents: `export default ${JSON.stringify(
+        a.path === "virtual:java-tracer"
+          ? readFileSync(join(ROOT, "src", "MiraJavaTracer.java"), "utf8")
+          : a.path.endsWith("js")
+            ? playerJs
+            : playerCss,
+      )};`,
       loader: "js",
     }));
   },

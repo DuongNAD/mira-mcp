@@ -583,7 +583,9 @@ try {
   const realFile = "D:/02_Learning_Knowledge/Python_Master/python-master-bang-b/luyen_tap/p1_doc_hieu.py";
   if (existsSync(realFile)) {
     const realDir = dirname(realFile);
-    const listing = () => readdirSync(realDir).sort().join("|") + "#" + readdirSync(join(realDir, "__pycache__")).sort().join("|");
+    // The learner's folder may or may not hold a __pycache__ folder; either way the drill must not change it.
+    const cache = join(realDir, "__pycache__");
+    const listing = () => readdirSync(realDir).sort().join("|") + "#" + (existsSync(cache) ? readdirSync(cache).sort().join("|") : "(no __pycache__)");
     const before = listing();
     r = await call("mira_drill", { file: realFile, function: "tong_chu_so", out_dir: join(TEST_DIR, "d_real") });
     ok("real tong_chu_so drill works (read-only source, output under %TEMP%)", !r.isError && existsSync(join(TEST_DIR, "d_real", "index.html")) && textOf(r).includes("tong_chu_so(-4567)"), textOf(r).split("\n")[0]);
@@ -1287,6 +1289,271 @@ try {
   r = await call("mira_drill", { lab: lab2 });
   ok("missing entry file is a clear error", Boolean(r.isError) && /Tệp entry của lab không tồn tại/.test(textOf(r)));
 
+  /* ───────── 12b. Java (JDI helper) ───────── */
+  section("java");
+  {
+    const fxj = join(TEST_DIR, "fxj");
+    mkdirSync(fxj, { recursive: true });
+    const gatesSrc = [
+      "import java.util.*;",
+      "",
+      "public class Gates {",
+      "  static int total(int[] xs) {",
+      "    int sum = 0;",
+      "    for (int i = 0; i < xs.length; i++) {",
+      "      sum += xs[i];",
+      "    }",
+      "    return sum;",
+      "  }",
+      "",
+      "  static int parse(String s) {",
+      "    try {",
+      "      return Integer.parseInt(s);",
+      "    } catch (NumberFormatException e) {",
+      "      return -1;",
+      "    }",
+      "  }",
+      "",
+      "  static Map<String, Integer> count(String text) {",
+      "    Map<String, Integer> freq = new LinkedHashMap<>();",
+      '    for (String w : text.split(" ")) {',
+      "      freq.put(w, freq.getOrDefault(w, 0) + 1);",
+      "    }",
+      '    System.out.println("từ khác nhau: " + freq.size());',
+      "    return freq;",
+      "  }",
+      "",
+      "  static int boom(int i) {",
+      "    int[] data = {1, 2, 3};",
+      "    return data[i];",
+      "  }",
+      "",
+      "  static void greet(String name) {",
+      '    System.out.println("xin chào " + name);',
+      "  }",
+      "",
+      "  static int spin() {",
+      "    int k = 0;",
+      "    while (true) {",
+      "      k++;",
+      "    }",
+      "  }",
+      "",
+      "  static int fact(int n) {",
+      "    if (n <= 1) {",
+      "      return 1;",
+      "    }",
+      "    return Helper.times(n, fact(n - 1));",
+      "  }",
+      "",
+      "  static double half(double x) {",
+      "    char c = 'a';",
+      "    double h = x / 2;",
+      "    return h;",
+      "  }",
+      "",
+      "  public static void main(String[] args) {",
+      "    System.out.println(total(new int[] {1, 2, 3}));",
+      '    System.out.println(parse("x"));',
+      "  }",
+      "}",
+      "",
+    ];
+    const gates = join(fxj, "Gates.java");
+    writeFileSync(gates, gatesSrc.join("\n"), "utf8");
+    // a second class of the same folder: compiled from the source path like a multi-file program, never traced
+    writeFileSync(join(fxj, "Helper.java"), "public class Helper {\n  static int times(int a, int b) {\n    return a * b;\n  }\n}\n", "utf8");
+    writeFileSync(join(fxj, "Broken.java"), "public class Broken {\n  static int f(int x) {\n    return x +;\n  }\n}\n", "utf8");
+    const lineOf = (snippet) => gatesSrc.findIndex((l) => l.includes(snippet)) + 1;
+
+    let jdk;
+    try {
+      jdk = lib.resolveJava();
+    } catch (e) {
+      console.log(`skip Java checks: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (jdk) {
+      ok("resolveJava finds a JDK 17+ with java.home", jdk.feature >= 17 && existsSync(jdk.home), `${jdk.label} ${jdk.version}`);
+      const jrec = (args, out) => lib.recordTrace({ file: gates, out_dir: join(TEST_DIR, out), ...args });
+
+      const t1 = await jrec({ call: "total(new int[] {1, 2, 3})" }, "j_total");
+      const tr = t1.trace;
+      const jl = tr.steps.filter((s) => s.ev === "line");
+      const forLine = lineOf("for (int i = 0;");
+      const addLine = lineOf("sum += xs[i];");
+      ok("Java record ok: lang java, result 6", t1.ok && tr.lang === "java" && tr.result === "6" && tr.resultValue === 6 && !tr.python, `${tr.result} ${tr.java}`);
+      ok("Java line hits: loop header 4, body 3", tr.lines[String(forLine)] === 4 && tr.lines[String(addLine)] === 3, JSON.stringify(tr.lines));
+      ok("Java line events: the line about to run, locals before it", jl[0].line === lineOf("int sum = 0;") && JSON.stringify(jl[0].locals) === '{"xs":[1,2,3]}' && jl[0].types.xs === "int[]");
+      const firstAdd = jl.find((s) => s.line === addLine);
+      ok("Java changed flags: i appears before the first add", firstAdd.locals.sum === 0 && firstAdd.locals.i === 0 && JSON.stringify(firstAdd.changed) === '["i"]', JSON.stringify(firstAdd));
+      const jret = tr.steps.find((s) => s.ev === "return");
+      ok("Java return event carries value and type", jret.value === 6 && jret.type === "int" && jret.func === "total" && jret.line === lineOf("return sum;"));
+      ok("Java call event with args", tr.steps[0].ev === "call" && tr.steps[0].args.xs.length === 3 && tr.steps[0].func === "total");
+      ok("Java reply names the runtime and the result", t1.text.includes(`Java ${tr.java}`) && t1.text.includes("Kết quả: 6"), t1.text.split("\n")[2]);
+
+      const t2 = await jrec({ call: 'parse("x")' }, "j_parse");
+      const exIdx = t2.trace.steps.findIndex((s) => s.ev === "exception");
+      const ex = t2.trace.steps[exIdx];
+      ok(
+        "Java caught exception: event at the throwing line, then the catch line, then return -1",
+        ex && ex.type === "NumberFormatException" && ex.message === 'For input string: "x"' && ex.line === lineOf("return Integer.parseInt(s);") &&
+          t2.trace.steps[exIdx + 1].line === lineOf("} catch (NumberFormatException e)") && t2.trace.result === "-1" && !t2.trace.error,
+        JSON.stringify(ex),
+      );
+
+      const t3 = await jrec({ call: 'count("b a b")' }, "j_count");
+      ok("Java map result in Java style, insertion order kept", t3.trace.result === '{"b"=2, "a"=1}' && JSON.stringify(t3.trace.resultValue) === '{"b":2,"a":1}', t3.trace.result);
+      ok("Java stdout is captured as UTF-8 with out offsets", /^từ khác nhau: 2\r?\n$/.test(t3.trace.stdout) && t3.trace.steps.at(-1).out === t3.trace.stdout.length, JSON.stringify(t3.trace.stdout));
+
+      const t4 = await jrec({ call: "boom(5)" }, "j_boom");
+      const unw = t4.trace.steps.find((s) => s.ev === "return");
+      ok(
+        "Java uncaught exception: error with type, message, line and an unwound return",
+        t4.ok && t4.trace.error?.type === "ArrayIndexOutOfBoundsException" && t4.trace.error.message === "Index 5 out of bounds for length 3" &&
+          t4.trace.error.line === lineOf("return data[i];") && unw?.unwound === true && t4.trace.error.traceback.includes("Gates.boom(Gates.java:"),
+        JSON.stringify(t4.trace.error),
+      );
+
+      const t5 = await jrec({ call: 'greet("An")' }, "j_greet");
+      const vret = t5.trace.steps.find((s) => s.ev === "return");
+      ok("Java void method: return type void, no result", vret.type === "void" && vret.value === null && t5.trace.result === undefined && t5.trace.stdout.startsWith("xin chào An"));
+
+      const t6 = await jrec({ call: "fact(4)" }, "j_fact");
+      const factRets = t6.trace.steps.filter((s) => s.ev === "return").map((s) => s.value);
+      ok("Java recursion: one frame per call, returns 1 2 6 24", JSON.stringify(factRets) === "[1,2,6,24]" && new Set(t6.trace.steps.map((s) => s.fid)).size === 4, JSON.stringify(factRets));
+      ok("Java: a class of the same folder compiles but is not traced", t6.trace.result === "24" && t6.trace.steps.every((s) => s.func === "fact"));
+
+      const t7 = await jrec({ call: "half(5)" }, "j_half");
+      const hl7 = t7.trace.steps.filter((s) => s.ev === "line").at(-1);
+      ok("Java primitives: double tags, char as a one-character string with type char", t7.trace.result === "2.5" && JSON.stringify(t7.trace.steps[0].args.x) === '{"__float__":"5.0"}' && hl7.locals.c === "a" && hl7.types.c === "char", JSON.stringify(hl7.locals));
+
+      const t8 = await jrec({ call: "total(new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10})", max_steps: 5 }, "j_trunc");
+      ok("Java max_steps truncates the trace", t8.trace.truncated === true && t8.trace.steps.filter((s) => s.ev === "line").length === 5 && t8.trace.result === "55");
+
+      const tStart = Date.now();
+      const t9 = await jrec({ call: "spin()", timeout_sec: 3 }, "j_spin");
+      const spinMs = Date.now() - tStart;
+      ok(
+        "Java infinite loop: time-boxed, partial trace kept, TimeoutError",
+        !t9.ok && t9.timedOut && t9.trace?.timedOut === true && t9.trace.error?.type === "TimeoutError" && t9.trace.steps.some((s) => s.ev === "line") && spinMs < 20_000,
+        `${spinMs} ms`,
+      );
+
+      const t10 = await jrec({ script: true }, "j_main");
+      ok("Java script mode runs main", t10.ok && t10.trace.stdout.split(/\r?\n/).slice(0, 2).join(",") === "6,-1" && ["main", "total", "parse"].every((f) => t10.trace.steps.some((s) => s.func === f)), t10.trace.stdout);
+
+      const t11 = await lib.recordTrace({ file: join(fxj, "Broken.java"), call: "f(1)", out_dir: join(TEST_DIR, "j_broken") });
+      ok("Java compile error is reported with its line", t11.trace?.error?.type === "CompileError" && t11.trace.error.line === 3 && t11.trace.steps.length === 0 && t11.text.includes("CompileError"), t11.trace?.error?.message);
+      const t12 = await jrec({ call: "nosuch(1)" }, "j_nosuch");
+      ok("Java call that does not compile names the call", t12.trace?.error?.type === "CompileError" && t12.trace.error.message.includes("Biểu thức call `nosuch(1)`"), t12.trace?.error?.message);
+
+      const t13 = await jrec({ call: "Gates.total(new int[] {4, 5})" }, "j_qual");
+      ok("Java qualified call works too", t13.trace.result === "9");
+
+      const d1 = await jrec({ call: "total(new int[] {2, 3})" }, "j_det1");
+      const d2 = await jrec({ call: "total(new int[] {2, 3})" }, "j_det2");
+      const stripJ = (t) => JSON.stringify({ ...t, created: 0, stats: 0 });
+      ok("Java recording is deterministic", stripJ(d1.trace) === stripJ(d2.trace));
+
+      // classpath: a library class compiled into a folder, then packed into a jar
+      const javac = join(jdk.home, "bin", process.platform === "win32" ? "javac.exe" : "javac");
+      const jarTool = join(jdk.home, "bin", process.platform === "win32" ? "jar.exe" : "jar");
+      if (existsSync(javac) && existsSync(jarTool)) {
+        const libSrc = join(TEST_DIR, "jlib_src", "demo");
+        mkdirSync(libSrc, { recursive: true });
+        writeFileSync(join(libSrc, "Util.java"), "package demo;\n\npublic class Util {\n  public static int twice(int x) {\n    return 2 * x;\n  }\n}\n", "utf8");
+        const libCls = join(TEST_DIR, "jlib_cls");
+        execFileSync(javac, ["-d", libCls, join(libSrc, "Util.java")], { stdio: "ignore" });
+        const jars = join(TEST_DIR, "jlib_jars");
+        mkdirSync(jars, { recursive: true });
+        execFileSync(jarTool, ["cf", join(jars, "util.jar"), "-C", libCls, "."], { stdio: "ignore" });
+        const m2 = join(TEST_DIR, "m2", "org", "example", "util", "1.0");
+        mkdirSync(m2, { recursive: true });
+        writeFileSync(join(m2, "util-1.0.jar"), readFileSync(join(jars, "util.jar")));
+        const cpDir = join(TEST_DIR, "fxj_cp");
+        mkdirSync(cpDir, { recursive: true });
+        const uses = join(cpDir, "UsesLib.java");
+        writeFileSync(uses, "import demo.Util;\n\npublic class UsesLib {\n  static int run(int x) {\n    int y = Util.twice(x);\n    return y + 1;\n  }\n}\n", "utf8");
+        const noCp = await lib.recordTrace({ file: uses, call: "run(4)", out_dir: join(TEST_DIR, "j_nocp") });
+        ok("Java without its classpath: compile error names the missing package", noCp.trace?.error?.type === "CompileError" && noCp.trace.error.message.includes("package demo does not exist"), noCp.trace?.error?.message);
+        const withDir = await lib.recordTrace({ file: uses, call: "run(4)", classpath: "../jlib_cls", out_dir: join(TEST_DIR, "j_cpdir") });
+        ok("Java classpath: a class folder relative to the file", withDir.trace?.result === "9" && withDir.trace.classpath?.[0] === libCls, JSON.stringify(withDir.trace?.classpath));
+        const withJars = await lib.recordTrace({ file: uses, call: "run(4)", classpath: ["../jlib_jars/*"], out_dir: join(TEST_DIR, "j_cpjar") });
+        ok("Java classpath: folder/* expands to its jars", withJars.trace?.result === "9" && withJars.trace.classpath?.[0] === join(jars, "util.jar"), JSON.stringify(withJars.trace?.classpath));
+        process.env.MIRA_M2_REPO = join(TEST_DIR, "m2");
+        const withMaven = await lib.recordTrace({ file: uses, call: "run(4)", classpath: ["org.example:util:1.0"], out_dir: join(TEST_DIR, "j_cpm2") });
+        ok("Java classpath: Maven coordinate from the local repository", withMaven.trace?.result === "9", withMaven.text.split("\n")[0]);
+        const missM2 = lib.resolveClasspath(["org.example:util:9.9", "nope_dir"], cpDir);
+        ok("resolveClasspath reports missing coordinates and paths", missM2.entries.length === 0 && missM2.errors.length === 2 && missM2.errors[0].includes("util-9.9.jar"), missM2.errors.join(" | "));
+        delete process.env.MIRA_M2_REPO;
+        const badCp = await lib.recordTrace({ file: uses, call: "run(4)", classpath: "missing.jar", out_dir: join(TEST_DIR, "j_cpbad") });
+        ok("Java with a missing classpath entry fails before running", !badCp.ok && badCp.text.includes("classpath không dùng được") && !existsSync(join(TEST_DIR, "j_cpbad")), badCp.text);
+        ok("the classpath fixture folder only holds its source", readdirSync(cpDir).join(",") === "UsesLib.java", readdirSync(cpDir).join(","));
+      } else {
+        console.log("skip Java classpath checks: javac or jar not found next to java");
+      }
+
+      const pyCp = await lib.recordTrace({ file: join(FX, "toy.py"), call: "triangular(3)", classpath: "x.jar", out_dir: join(TEST_DIR, "j_pycp") });
+      ok("classpath on a Python file is refused", !pyCp.ok && pyCp.text.includes("chỉ dùng cho tệp Java"));
+      const jProbe = await jrec({ call: "total(new int[] {1})", probes: { sq: "sum*sum" } }, "j_probe");
+      ok("probes on a Java file are refused", !jProbe.ok && jProbe.text.includes("`probes` chỉ có cho Python"));
+      const jDrill = await lib.runDrill({ file: gates, function: "total" });
+      ok("mira_drill refuses Java files with a pointer to mira_record", !jDrill.ok && jDrill.text.includes("mira_drill chỉ làm việc với tệp Python") && jDrill.text.includes("mira_record"));
+
+      // MCP and CLI
+      const mr = await call("mira_record", { file: gates, call: "total(new int[] {4, 5})", out_dir: join(TEST_DIR, "j_mcp") });
+      ok("MCP mira_record traces Java", !mr.isError && textOf(mr).includes("Kết quả: 9") && textOf(mr).includes("· Java "), textOf(mr).split("\n").slice(0, 3).join(" "));
+      const cliJ = JSON.parse(execFileSync(process.execPath, [DIST, "record", gates, "--call", "total(new int[] {1, 2})", "--out", join(TEST_DIR, "j_cli"), "--json"], { encoding: "utf8" }));
+      ok("CLI record of a Java file", cliJ.ok === true && cliJ.result === "3" && existsSync(cliJ.tracePath), JSON.stringify(cliJ).slice(0, 120));
+      const cliBad = spawnSync(process.execPath, [DIST, "record", gates, "--call", "total(new int[] {1})", "--cp", "nope.jar", "--json"], { encoding: "utf8" });
+      ok("CLI --cp with a missing jar exits non-zero", cliBad.status !== 0 && cliBad.stdout.includes("classpath"), cliBad.stdout.slice(0, 120));
+
+      // player: Java highlighting and Java-style values
+      const jb = await lib.buildPlayer({
+        title: "Tổng mảng Java",
+        trace: join(TEST_DIR, "j_count", "trace.json"),
+        out_dir: join(TEST_DIR, "j_player"),
+        viz: [{ kind: "table", var: "freq" }],
+        stops: [
+          { at: { line: lineOf("freq.put(w,"), hit: 2 }, ask: "freq sau lần thứ hai?", expect: { expr: "freq" } },
+          { at: { line: lineOf("return freq;") }, ask: "Hàm trả về gì?", expect: { expr: "return" } },
+        ],
+      });
+      ok("build a Java player (table viz on a LinkedHashMap, no type warning)", jb.ok && !jb.warnings.some((w) => w.includes("có kiểu")), [...jb.errors, ...jb.warnings].join(" | "));
+      const jhtml = readFileSync(jb.indexPath, "utf8");
+      const jdata = JSON.parse(/<script type="application\/json" id="mira-data">([\s\S]*?)<\/script>/.exec(jhtml)[1]);
+      ok("player meta says Java, code is highlighted as Java", jdata.meta.lang === "java" && jdata.meta.java === t3.trace.java && !("python" in jdata.meta) && jdata.hl[lineOf("static Map<String") - 1].includes('<span class="k">static</span>') && jdata.hl[lineOf("static Map<String") - 1].includes('<span class="b">Map</span>'));
+      const jp = bootPlayer(jhtml);
+      for (let i = 0; i < 3; i++) jp.click(jp.byAria("Bước kế tiếp"));
+      const rowVal = (n) => jp.byClass("vr").find((r) => r.querySelector(".vn")?.textContent === n)?.querySelector(".vv")?.textContent;
+      ok("Java player boots and shows strings with double quotes", jp.errors.length === 0 && rowVal("text") === '"b a b"', `${rowVal("text")} ${jp.errors[0]?.message ?? ""}`);
+      jp.key("n");
+      const gin = jp.byClass("gate-input")[0];
+      ok("Java gate hint asks for Java values", gin && gin.getAttribute("placeholder")?.includes("Java"), gin?.getAttribute("placeholder"));
+
+      // values and highlighter in Java style
+      const jv = (v) => lib.reprValue(v, "java");
+      ok(
+        "reprValue java: null, booleans, strings, numbers",
+        jv(null) === "null" && jv(true) === "true" && jv('a"b\n') === '"a\\"b\\n"' && jv({ __float__: "5.0" }) === "5.0" && jv(2.5) === "2.5" && jv(1.5e-5) === "1.5E-5" && jv(12345678.5) === "1.23456785E7" && jv(0.001) === "0.001",
+        [jv(1.5e-5), jv(12345678.5)].join(" "),
+      );
+      ok(
+        "reprValue java: map, set, object, list",
+        jv({ b: 2, a: 1 }) === '{"b"=2, "a"=1}' && jv({ __set__: [1, 2] }) === "[1, 2]" && jv({ __obj__: "Point", attrs: { x: 1, y: 2 } }) === "Point[x=1, y=2]" && jv([1, "x"]) === '[1, "x"]',
+      );
+      ok("pyRepr keeps the Python style on the Node side", lib.pyRepr(null) === "None" && lib.pyRepr("a") === "'a'" && lib.pyRepr({ b: 2 }) === "{'b': 2}");
+      const hj = lib.highlightLines(['int x = 0x1F; // note', 'String s = "a\\"b";', "/* block", "   end */ char c = 'q';", "@Override"], "java");
+      ok(
+        "Java highlighter: keywords, numbers, comments, strings, block comments, annotations",
+        hj[0].startsWith('<span class="k">int</span>') && hj[0].includes('<span class="n">0x1F</span>') && hj[0].includes('<span class="c">// note</span>') && hj[1].includes('<span class="s">') && hj[2].includes('<span class="c">/* block</span>') && hj[3].includes('<span class="c">   end */</span>') && hj[3].includes('<span class="s">&#39;q&#39;</span>') && hj[4].includes('<span class="a">@Override</span>'),
+        hj.join(" || "),
+      );
+
+      ok("the Java fixture folder only holds its sources (no .class, no work folders)", readdirSync(fxj).sort().join(",") === "Broken.java,Gates.java,Helper.java", readdirSync(fxj).join(","));
+    }
+  }
+
   /* ───────── 13. SmartDrive hook (M4) ───────── */
   section("smartdrive hook");
   lib._resetSmartDriveState();
@@ -1376,7 +1643,7 @@ try {
     const full = join(ROOT, d);
     for (const name of readdirSync(full)) {
       const p = join(full, name);
-      if (!statSync(p).isFile() || !/\.(ts|mjs|md|css|json)$/.test(name)) continue;
+      if (!statSync(p).isFile() || !/\.(ts|mjs|md|css|json|java)$/.test(name)) continue;
       if (EMOJI.test(readFileSync(p, "utf8"))) emojiHits.push(`${d}/${name}`);
     }
   }

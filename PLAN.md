@@ -1,6 +1,6 @@
 # Mira MCP - plan and design
 
-Mira is the code-tracing lab of the learner's MCP ecosystem (DuongNAD): it runs real Python code under a tracer,
+Mira is the code-tracing lab of the learner's MCP ecosystem (DuongNAD): it runs real Python (and, since 2026-12, Java) code under a tracer,
 records every executed line with the variables it changed, and builds a self-contained HTML player that steps through
 the code line by line beside a live visualisation, with prediction gates where the learner must type what will happen
 before the player reveals it. Named after Mira (omicron Ceti, "the wonderful"), the first known variable star:
@@ -30,6 +30,7 @@ Polaris (error log) and Vega (cards) reuse them.
 ## Architecture
 ```
 mira_record  -> tracer.py (sys.settrace, written to a temp dir per run) -> trace.json (full locals per line event)
+             -> .java: MiraJavaTracer.java (JDI helper, single-file source mode, temp dir per run) -> same trace.json
 mira_build   -> validate spec against trace -> compact steps (deltas + container patches) -> index.html
                 (player JS + CSS + fonts + data inlined by the two-pass esbuild build)
 mira_preview -> 127.0.0.1 static server + POST /__mira/progress (contract-validated)
@@ -122,6 +123,23 @@ window width of about 500 px, so that shows a wider layout cropped to 390 px (lo
   steps at 390 px), the prediction gate hiding behind the sticky bar, a control bar of 22% of a phone screen, and
   graph, plot and heap text of about 6 px on phones. Desktop 1366x768 is pixel-identical before and after.
   e2e 289 ok / 0 FAIL.
+- 2026-12-09: Java support. `src/MiraJavaTracer.java` (bundled as text through `virtual:java-tracer`) is a JDI helper:
+  it compiles the learner's single file with `-g` into the run's temp folder (sibling classes from the source path,
+  not traced), compiles a launcher that evaluates `call` inside the file's first class with the file's imports (or runs
+  `main` for `script`), launches the target JVM with `-agentlib:jdwp` (suspend, connect back to a SocketListen port)
+  and records line events from per-line breakpoints. Return values come from a method-exit request armed only at the
+  return instruction (bytecode scan of each traced method): a method-exit request left enabled puts the thread in
+  interpreter-only mode and made a jjwt `parseClaimsJws` call about 10x slower (5 s vs 0.5 s). Exception events are
+  filtered client-side to throws or catches inside the file. stdout/stderr are redirected inside the target to
+  ByteArrayOutputStreams whose `count` field gives exact `out` offsets. `src/java.ts` resolves the JDK
+  (`MIRA_JAVA` -> `JAVA_HOME` -> PATH, 17+, jdk.jdi + jdk.compiler) and the `classpath` option (folders, jars,
+  `folder/*`, Maven coordinates in `~/.m2/repository`). The player gets `meta.lang = "java"`: Java highlighting, Java
+  value notation (`null`, `"s"`, `{"a"=1}`, `Point[x=1, y=2]`, `1.0E-5`), void returns, Java gate hints; `build.ts`
+  maps Java collection types to the viz kinds. Acceptance: `API/Token_JWT/java/BearerGate.java` with the jjwt 0.11.5
+  jars, all four `check()` paths (null, "Token abc123", malformed token with MalformedJwtException at line 19 caught at
+  21-22, signed token -> 200) match `BearerGateTrace.java`, about 1.3 s per recording. Java limits: a loop on one line
+  is recorded once per entry into that line; `probes` and `mira_drill` stay Python-only; exceptions thrown and caught
+  inside libraries that unwind a callback declared in the file are not shown.
 - Known limitations: generators show each resume as a new call; async code is traced as ordinary frames; threads are
   not traced; only the main file is traced (library frames are skipped by design); layout was verified in Chrome only
   (Safari and Firefox were not run).

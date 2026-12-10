@@ -154,7 +154,12 @@ export interface PlayerMeta {
   file: string;
   call?: string;
   script?: boolean;
-  python: string;
+  /** language of the traced file (absent: Python) */
+  lang?: "java";
+  /** Python version of the run (Python traces) */
+  python?: string;
+  /** Java version of the run (Java traces) */
+  java?: string;
   created: string;
   theme: "dark" | "light";
   autoplayMs: number;

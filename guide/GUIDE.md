@@ -1,6 +1,6 @@
 # Mira MCP Guide
 
-Mira is the code-tracing lab of the learner's MCP ecosystem: it runs real Python under a tracer, records every executed line with the variables it changed, and builds one self-contained HTML player that steps through the code beside a live visualisation, with prediction gates where the learner must type what will happen before the player reveals it. Named after Mira (omicron Ceti), the first known variable star: brightness changes over time, like program state changing line by line.
+Mira is the code-tracing lab of the learner's MCP ecosystem: it runs real Python or Java under a tracer, records every executed line with the variables it changed, and builds one self-contained HTML player that steps through the code beside a live visualisation, with prediction gates where the learner must type what will happen before the player reveals it. Named after Mira (omicron Ceti), the first known variable star: brightness changes over time, like program state changing line by line.
 
 ## Ecosystem Table
 
@@ -12,7 +12,7 @@ All projects by DuongNAD:
 | **Aurora Slides** | Keynote-style lessons: quizzes, predict and trace slides, progress events | [aurora-slides-mcp](https://github.com/DuongNAD/aurora-slides-mcp) |
 | **Vega** | FSRS memory engine and the single review queue (card inbox) | [vega-mcp](https://github.com/DuongNAD/vega-mcp) |
 | **Orion** | Practice labs with real tests, tutoring ladder and PRIMM warm-up | [orion-mcp](https://github.com/DuongNAD/orion-mcp) |
-| **Mira** | Code-tracing lab: real Python traces, line-by-line players with prediction gates | [mira-mcp](https://github.com/DuongNAD/mira-mcp) |
+| **Mira** | Code-tracing lab: real Python and Java traces, line-by-line players with prediction gates | [mira-mcp](https://github.com/DuongNAD/mira-mcp) |
 | **Rigel** | Grounded tutor: answers from the learner's lesson materials with [ref] citations | [rigel-mcp](https://github.com/DuongNAD/rigel-mcp) |
 | **Sirius** | Execution loop: deadlines, triage, today router, session timer, weekly review | [sirius-mcp](https://github.com/DuongNAD/sirius-mcp) |
 | **Constellation** | MCP registration, health checks and shared contracts | [constellation-mcp](https://github.com/DuongNAD/constellation-mcp) |
@@ -34,13 +34,13 @@ All projects by DuongNAD:
 2. **Never the solution**: Mira traces code that exists; `mira_drill` refuses `___n___` placeholders; the only demo is A* and Dijkstra.
 3. **Predict first**: stops ask, then reveal.
 4. **Offline and calm**: one HTML file, no CDN, Vietnamese text, no emoji, dark by default.
-5. **Hygiene**: Python with `-B -X utf8`, time-boxed, process tree killed; no recursive scans of D:; no `node_modules` on D:.
+5. **Hygiene**: Python with `-B -X utf8`; Java compiled into a temp folder and run under JDI; both time-boxed with the process tree killed; no recursive scans of D:; no `node_modules` on D:.
 
 ---
 
 ## 2. Workflow
 
-1. `mira_record { file | lab, call | script, focus?, probes?, max_steps?, timeout_sec? }`
+1. `mira_record { file | lab, call | script, focus?, probes?, classpath?, max_steps?, timeout_sec? }` (`.py`, or `.java` with a JDK 17+; `classpath` takes jars, folders, `folder/*` and Maven coordinates; `probes` is Python-only)
 2. Read the summary: hot lines, variables with types, up to 6 suggested stops.
 3. Write a build spec: 1-3 viz, counters, 3-8 stops at the lines that carry the idea.
 4. `mira_check { spec }` then `mira_build { spec }` (prints an Aurora slide for the deck).

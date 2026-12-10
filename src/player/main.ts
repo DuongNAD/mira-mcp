@@ -21,7 +21,7 @@ import { clear, h, icon, isReducedMotion, richText } from "./ui/dom.js";
 import { Gate, type GateReveal } from "./ui/gate.js";
 import { TraceTable } from "./ui/tracetable.js";
 import { Caption, CodePane, Counters, StdoutPane, VarsPane, type Banner } from "./ui/panels.js";
-import { lengthOf, pyRepr } from "./values.js";
+import { lengthOf, pyRepr, setValueStyle } from "./values.js";
 import type { VizInstance } from "./viz/common.js";
 import { createViz, vizTitle } from "./viz/index.js";
 
@@ -85,6 +85,7 @@ class App {
     private readonly data: PlayerData,
     private readonly win: Window,
   ) {
+    if (data.meta.lang === "java") setValueStyle("java");
     this.m = new Model(data);
     this.embed = isEmbed(win);
     this.storage = safeStorage();
@@ -93,7 +94,7 @@ class App {
     this.vars = new VarsPane();
     this.stdout = new StdoutPane(data.stdout);
     this.counters = new Counters(data.counters);
-    this.gate = new Gate();
+    this.gate = new Gate(data.meta.lang);
     this.toast = h("span", { class: "toast", role: "status", "aria-live": "polite" });
     this.score = h("span", { class: "score", title: "Số điểm dừng bạn đoán đúng" });
     this.score.style.display = "none";
@@ -643,7 +644,13 @@ class App {
     const fn = m.funcName(pos);
     let note = "";
     if (step.e === "r") {
-      note = step.w ? `${fn}() kết thúc vì lỗi` : fn === "<module>" ? "Chương trình kết thúc" : `${fn}() trả về ${pyRepr(step.v, 80, 6)}`;
+      note = step.w
+        ? `${fn}() kết thúc vì lỗi`
+        : fn === "<module>"
+          ? "Chương trình kết thúc"
+          : step.vt === "void"
+            ? `${fn}() chạy xong (void, không trả giá trị)`
+            : `${fn}() trả về ${pyRepr(step.v, 80, 6)}`;
     } else if (step.e === "x") {
       note = `Lỗi ${step.ex?.[0] ?? ""}: ${step.ex?.[1] ?? ""}`.trim();
     } else if (m.prevSame[pos] === -1 && fn !== "<module>") {
@@ -691,7 +698,9 @@ class App {
         ? { kind: "err", label: "Kết thúc", text: "Hàm thoát vì lỗi" }
         : fn === "<module>"
           ? { kind: "end", label: "Kết thúc", text: "Chương trình đã chạy xong" }
-          : { kind: "ret", label: "Trả về", text: pyRepr(step.v, 120, 12) };
+          : step.vt === "void"
+            ? { kind: "ret", label: "Kết thúc", text: "void (không trả giá trị)" }
+            : { kind: "ret", label: "Trả về", text: pyRepr(step.v, 120, 12) };
     } else if (step.e === "x") {
       banner = { kind: "err", label: "Lỗi", text: `${step.ex?.[0] ?? ""}: ${step.ex?.[1] ?? ""}` };
     }

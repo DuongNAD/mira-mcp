@@ -1,6 +1,6 @@
 /**
- * Small Python tokenizer -> per-line HTML spans. No external highlighter.
- * Classes: k keyword, b builtin, s string, n number, c comment, d def/class name, o operator, a decorator.
+ * Small Python and Java tokenizers -> per-line HTML spans. No external highlighter.
+ * Classes: k keyword, b builtin, s string, n number, c comment, d def/class name, o operator, a decorator/annotation.
  */
 import { esc } from "./util.js";
 
@@ -161,6 +161,136 @@ export function highlightSource(source: string[]): Highlighted {
   return { html: pieces.map((p) => p.join("")), inString };
 }
 
-export function highlightLines(source: string[]): string[] {
-  return highlightSource(source).html;
+export function highlightLines(source: string[], lang: "python" | "java" = "python"): string[] {
+  return lang === "java" ? highlightJava(source) : highlightSource(source).html;
+}
+
+/* ───────── Java ───────── */
+
+const JAVA_KEYWORDS = new Set([
+  "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "default",
+  "do", "double", "else", "enum", "extends", "final", "finally", "float", "for", "goto", "if", "implements", "import",
+  "instanceof", "int", "interface", "long", "native", "new", "package", "private", "protected", "public", "return",
+  "short", "static", "strictfp", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "try",
+  "void", "volatile", "while", "var", "record", "yield", "sealed", "permits", "true", "false", "null",
+]);
+
+const JAVA_BUILTINS = new Set([
+  "String", "System", "Math", "Object", "Integer", "Long", "Double", "Float", "Boolean", "Character", "Byte", "Short",
+  "StringBuilder", "List", "ArrayList", "LinkedList", "Map", "HashMap", "LinkedHashMap", "TreeMap", "Set", "HashSet",
+  "LinkedHashSet", "TreeSet", "Deque", "ArrayDeque", "Queue", "PriorityQueue", "Stack", "Arrays", "Collections",
+  "Objects", "Optional", "Scanner", "Iterator", "Exception", "RuntimeException", "Throwable", "Error",
+  "IllegalArgumentException", "IllegalStateException", "NullPointerException", "ArithmeticException",
+  "ArrayIndexOutOfBoundsException", "IndexOutOfBoundsException", "NumberFormatException", "ClassCastException",
+  "UnsupportedOperationException", "IOException", "Override",
+]);
+
+const JAVA_NUMBER =
+  /^(?:0[xX][0-9a-fA-F_]+[lL]?|0[bB][01_]+[lL]?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[lLfFdD]?)/;
+const JAVA_IDENT = /^[\p{L}_$][\p{L}\p{N}_$]*/u;
+const JAVA_OPERATOR = /^(?:->|::|>>>=?|<<=?|>>=?|==|!=|<=|>=|&&|\|\||\+\+|--|[+\-*/%&|^]=|[+\-*/%<>=!&|^~?:])/;
+const DECLARES = new Set(["class", "interface", "enum", "record"]);
+
+function highlightJava(source: string[]): string[] {
+  const text = source.join("\n");
+  const pieces: string[][] = source.map(() => []);
+  let line = 0;
+  let prevWord = "";
+  const emit = (cls: string | undefined, s: string): void => {
+    const parts = s.split("\n");
+    for (let idx = 0; idx < parts.length; idx++) {
+      if (idx > 0) line++;
+      const p = parts[idx] as string;
+      if (p === "") continue;
+      const html = esc(p);
+      pieces[line]?.push(cls ? `<span class="${cls}">${html}</span>` : html);
+    }
+  };
+
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const rest = text.slice(i, i + 200);
+    const ch = text[i] as string;
+    if (ch === "\n" || ch === " " || ch === "\t" || ch === "\r") {
+      let j = i;
+      while (j < n && (text[j] === " " || text[j] === "\t" || text[j] === "\r" || text[j] === "\n")) j++;
+      emit(undefined, text.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (text.startsWith("//", i)) {
+      let j = i;
+      while (j < n && text[j] !== "\n") j++;
+      emit("c", text.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (text.startsWith("/*", i)) {
+      const end = text.indexOf("*/", i + 2);
+      const j = end < 0 ? n : end + 2;
+      emit("c", text.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (text.startsWith('"""', i)) {
+      // text block: ends at the next """ that is not escaped
+      let j = i + 3;
+      while (j < n && !text.startsWith('"""', j)) j += text[j] === "\\" ? 2 : 1;
+      j = Math.min(n, j + 3);
+      emit("s", text.slice(i, j));
+      i = j;
+      prevWord = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < n && text[j] !== ch && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+      j = Math.min(n, text[j] === ch ? j + 1 : j);
+      emit("s", text.slice(i, j));
+      i = j;
+      prevWord = "";
+      continue;
+    }
+    if (ch === "@") {
+      const m = /^@[\p{L}_$][\p{L}\p{N}_$.]*/u.exec(rest);
+      if (m && !/^@interface\b/.test(rest)) {
+        emit("a", m[0]);
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(text[i + 1] ?? ""))) {
+      const m = JAVA_NUMBER.exec(rest);
+      if (m && m[0].length > 0) {
+        emit("n", m[0]);
+        i += m[0].length;
+        prevWord = "";
+        continue;
+      }
+    }
+    const im = JAVA_IDENT.exec(rest);
+    if (im) {
+      const w = im[0];
+      let cls: string | undefined;
+      if (DECLARES.has(prevWord) && !JAVA_KEYWORDS.has(w)) cls = "d";
+      else if (JAVA_KEYWORDS.has(w)) cls = "k";
+      else if (JAVA_BUILTINS.has(w)) cls = "b";
+      emit(cls, w);
+      i += w.length;
+      prevWord = w;
+      continue;
+    }
+    const om = JAVA_OPERATOR.exec(rest);
+    if (om) {
+      emit("o", om[0]);
+      i += om[0].length;
+      prevWord = "";
+      continue;
+    }
+    emit(undefined, ch);
+    i++;
+    prevWord = "";
+  }
+  return pieces.map((p) => p.join(""));
 }

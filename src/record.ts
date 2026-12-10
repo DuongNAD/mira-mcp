@@ -2,7 +2,9 @@ import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { resolveClasspath, resolveJava } from "./java.js";
 import { type LabRef, readLab } from "./lab.js";
+import { reprValue } from "./player/values.js";
 import { resolvePython, runProcessWithTimeout } from "./python.js";
 import {
   type LineEvent,
@@ -15,6 +17,7 @@ import {
   validateTrace,
 } from "./schema.js";
 import { notifySmartDrive } from "./smartdrive.js";
+import { JAVA_HELPER_FLAGS, TRACER_JAVA } from "./tracer_java.js";
 import { TRACER_PY } from "./tracer_py.js";
 import { atomicWriteFile, errMsg, slugify, truncate } from "./util.js";
 
@@ -49,6 +52,16 @@ export interface RecordResult {
 
 const DEFAULT_MAX_STEPS = 2000;
 const DEFAULT_TIMEOUT_SEC = 10;
+/** Java starts two JVMs and compiles the file first; library-heavy calls need more than Python's 10 s. */
+const DEFAULT_JAVA_TIMEOUT_SEC = 30;
+/** The Java helper stops the program itself at timeout_sec and writes a partial trace; this is its time to do so. */
+const JAVA_GRACE_MS = 15_000;
+
+export type SourceLang = "python" | "java";
+
+export function langOf(file: string): SourceLang {
+  return extname(file).toLowerCase() === ".java" ? "java" : "python";
+}
 
 /** Resolves the file to trace from `file` and/or an Orion lab. */
 export async function resolveTarget(file: string | undefined, labDir: string | undefined): Promise<{ file: string; lab?: LabRef }> {
@@ -57,10 +70,11 @@ export async function resolveTarget(file: string | undefined, labDir: string | u
   let target: string;
   if (file) target = isAbsolute(file) ? file : lab ? join(lab.dir, file) : resolve(file);
   else if (lab) target = lab.entryPath;
-  else throw new Error("Cần `file` (đường dẫn tệp .py) hoặc `lab` (thư mục bài lab của Orion).");
+  else throw new Error("Cần `file` (đường dẫn tệp .py hoặc .java) hoặc `lab` (thư mục bài lab của Orion).");
   target = resolve(target);
   if (!existsSync(target) || !statSync(target).isFile()) throw new Error(`Không tìm thấy tệp: ${target}`);
-  if (extname(target).toLowerCase() !== ".py") throw new Error(`Mira chỉ dò tệp Python (.py), nhận được: ${basename(target)}`);
+  const ext = extname(target).toLowerCase();
+  if (ext !== ".py" && ext !== ".java") throw new Error(`Mira dò tệp Python (.py) hoặc Java (.java), nhận được: ${basename(target)}`);
   return lab ? { file: target, lab } : { file: target };
 }
 
@@ -78,20 +92,35 @@ export async function recordTrace(rawInput: unknown): Promise<RecordResult> {
   const hasCall = input.call !== undefined;
   const isScript = input.script === true;
   if (hasCall === isScript) {
-    return fail("Cần đúng một trong `call` (biểu thức gọi hàm, ví dụ tong_chu_so(-4567)) hoặc `script: true` (chạy cả tệp như __main__).");
+    return fail(
+      "Cần đúng một trong `call` (biểu thức gọi hàm, ví dụ tong_chu_so(-4567)) hoặc `script: true` (chạy cả tệp: Python như __main__, Java chạy main).",
+    );
   }
   const target = await resolveTarget(input.file, input.lab);
+  const lang = langOf(target.file);
+  if (lang === "python" && input.classpath !== undefined) return fail("`classpath` chỉ dùng cho tệp Java (.java).");
+  if (lang === "java" && input.probes) {
+    return fail("`probes` chỉ có cho Python. Với Java, mọi tham số và biến cục bộ đã được ghi lại ở từng dòng.");
+  }
+  let classpath: string[] = [];
+  if (lang === "java") {
+    const cp = resolveClasspath(input.classpath, dirname(target.file));
+    if (cp.errors.length) return fail(`classpath không dùng được:\n- ${cp.errors.join("\n- ")}`);
+    classpath = cp.entries;
+  }
   const maxSteps = input.max_steps ?? DEFAULT_MAX_STEPS;
-  const timeoutSec = input.timeout_sec ?? DEFAULT_TIMEOUT_SEC;
+  const timeoutSec = input.timeout_sec ?? (lang === "java" ? DEFAULT_JAVA_TIMEOUT_SEC : DEFAULT_TIMEOUT_SEC);
   const outDir = resolve(input.out_dir ?? defaultOutDir(target.file, input.call));
-  const python = resolvePython();
+  const python = lang === "python" ? resolvePython() : undefined;
+  const java = lang === "java" ? resolveJava() : undefined;
+  const runtime = lang === "java" ? "Java" : "Python";
 
   const runDir = await mkdtemp(join(tmpdir(), "mira-run-"));
   try {
-    const tracerPath = join(runDir, "tracer.py");
+    const tracerPath = join(runDir, lang === "java" ? "MiraJavaTracer.java" : "tracer.py");
     const paramsPath = join(runDir, "params.json");
     const outPath = join(runDir, "trace.json");
-    await writeFile(tracerPath, TRACER_PY, "utf8");
+    await writeFile(tracerPath, lang === "java" ? TRACER_JAVA : TRACER_PY, "utf8");
     const params: Record<string, unknown> = {
       file: target.file,
       max_steps: maxSteps,
@@ -104,6 +133,11 @@ export async function recordTrace(rawInput: unknown): Promise<RecordResult> {
     if (input.probes) params.probes = input.probes;
     if (input.stdin !== undefined) params.stdin = input.stdin;
     if (input.name) params.name = input.name;
+    if (lang === "java") {
+      // the helper compiles the learner's file and its launcher here, never next to the learner's file
+      params.work = join(runDir, "work");
+      if (classpath.length) params.classpath = classpath;
+    }
     if (target.lab) {
       params.lab = {
         path: target.lab.dir,
@@ -114,17 +148,23 @@ export async function recordTrace(rawInput: unknown): Promise<RecordResult> {
     }
     await writeFile(paramsPath, JSON.stringify(params), "utf8");
 
-    const outcome = await runProcessWithTimeout(python.cmd, [...python.args, "-B", "-X", "utf8", tracerPath, paramsPath], {
-      cwd: dirname(target.file),
-      timeoutMs: timeoutSec * 1000,
-      env: {
-        ...process.env,
-        PYTHONDONTWRITEBYTECODE: "1",
-        PYTHONIOENCODING: "utf-8",
-        PYTHONUNBUFFERED: "1",
-        PYTHONHASHSEED: process.env.PYTHONHASHSEED ?? "0",
-      },
-    });
+    const outcome = java
+      ? await runProcessWithTimeout(java.cmd, [...JAVA_HELPER_FLAGS, tracerPath, paramsPath], {
+          cwd: dirname(target.file),
+          timeoutMs: timeoutSec * 1000 + JAVA_GRACE_MS,
+          env: process.env,
+        })
+      : await runProcessWithTimeout((python as NonNullable<typeof python>).cmd, [...(python?.args ?? []), "-B", "-X", "utf8", tracerPath, paramsPath], {
+          cwd: dirname(target.file),
+          timeoutMs: timeoutSec * 1000,
+          env: {
+            ...process.env,
+            PYTHONDONTWRITEBYTECODE: "1",
+            PYTHONIOENCODING: "utf-8",
+            PYTHONUNBUFFERED: "1",
+            PYTHONHASHSEED: process.env.PYTHONHASHSEED ?? "0",
+          },
+        });
 
     let rawText: string | undefined;
     try {
@@ -141,7 +181,7 @@ export async function recordTrace(rawInput: unknown): Promise<RecordResult> {
         );
       }
       const tail = truncate(outcome.stderr.trim().split(/\r?\n/).slice(-8).join("\n"), 1200);
-      return fail(`Trình dò (Python) không tạo được vết (mã thoát ${outcome.exitCode}).${tail ? `\n${tail}` : ""}`);
+      return fail(`Trình dò (${runtime}) không tạo được vết (mã thoát ${outcome.exitCode}).${tail ? `\n${tail}` : ""}`);
     }
 
     let trace: Trace;
@@ -150,7 +190,12 @@ export async function recordTrace(rawInput: unknown): Promise<RecordResult> {
     } catch (e) {
       return fail(`Vết ghi ra không hợp lệ: ${errMsg(e)}`);
     }
-    if (outcome.timedOut) {
+    // The Java helper stops a run that is too long by itself (trace.timedOut); the process kill is the fallback.
+    const timedOut = outcome.timedOut || trace.timedOut === true;
+    if (lang === "java" && trace.result === undefined && trace.resultValue !== undefined) {
+      trace.result = reprValue(trace.resultValue, "java", 2000, 200);
+    }
+    if (timedOut) {
       trace.timedOut = true;
       trace.error = {
         type: "TimeoutError",
@@ -162,13 +207,13 @@ export async function recordTrace(rawInput: unknown): Promise<RecordResult> {
 
     await mkdir(outDir, { recursive: true });
     const tracePath = join(outDir, "trace.json");
-    await atomicWriteFile(tracePath, outcome.timedOut ? JSON.stringify(trace) : rawText);
+    await atomicWriteFile(tracePath, timedOut || lang === "java" ? JSON.stringify(trace) : rawText);
     notifySmartDrive(outDir);
 
     const summary = summarizeTrace(trace);
     const warnings = traceWarnings(trace, input.focus);
     const text = formatRecordReply(trace, summary, warnings, tracePath, timeoutSec);
-    return { ok: !outcome.timedOut, tracePath, outDir, trace, timedOut: outcome.timedOut, summary, warnings, text };
+    return { ok: !timedOut, tracePath, outDir, trace, timedOut, summary, warnings, text };
   } finally {
     await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -238,7 +283,6 @@ function codeOf(trace: Trace, line: number, max = 60): string {
   return truncate((trace.source[line - 1] ?? "").trim(), max);
 }
 
-const BRANCH_RE = /^(if|elif|else|while|for)\b/;
 
 /** Heuristic stop suggestions: accumulator updates, returns, and branch decisions. */
 export function suggestStops(trace: Trace, max = 6): StopSuggestion[] {
@@ -316,7 +360,8 @@ export function suggestStops(trace: Trace, max = 6): StopSuggestion[] {
     if (s.ev !== "line") continue;
     const h = (hitBranch.get(s.line) ?? 0) + 1;
     hitBranch.set(s.line, h);
-    if (!/^(if|elif)\b/.test((trace.source[s.line - 1] ?? "").trim())) continue;
+    // Python `if` / `elif`, Java `if (` and `} else if (`
+    if (!/^(\}\s*)?(if|elif|else\s+if)\b/.test((trace.source[s.line - 1] ?? "").trim())) continue;
     const nk = next[k] as number;
     if (nk < 0 || (steps[nk] as TraceEvent).ev !== "line") continue;
     push({
@@ -397,12 +442,12 @@ function traceWarnings(trace: Trace, focusRequested: string[] | undefined): stri
 }
 
 function formatRecordReply(trace: Trace, summary: RecordSummary, warnings: string[], tracePath: string, timeoutSec: number): string {
-  const what = trace.call ? trace.call : "chạy cả tệp (script)";
+  const what = trace.call ? trace.call : trace.lang === "java" ? "chạy cả chương trình (main)" : "chạy cả tệp (script)";
   const lines: string[] = [];
   lines.push(`# Đã dò: ${basename(trace.file)} · ${what}`);
   lines.push(`- Tệp vết: ${tracePath}`);
   lines.push(
-    `- Số sự kiện: ${summary.events} (${summary.lineEvents} dòng chạy)${trace.truncated ? " - BỊ CẮT" : ""} · Python ${trace.python}`,
+    `- Số sự kiện: ${summary.events} (${summary.lineEvents} dòng chạy)${trace.truncated ? " - BỊ CẮT" : ""} · ${trace.lang === "java" ? `Java ${trace.java ?? "?"}` : `Python ${trace.python ?? "?"}`}`,
   );
   if (trace.timedOut) {
     lines.push(`- LỖI: hết thời gian ${timeoutSec}s, chương trình bị dừng. Vết một phần đã lưu để xem dòng nào lặp.`);

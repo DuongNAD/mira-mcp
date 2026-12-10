@@ -1,5 +1,5 @@
 /**
- * Mira MCP: step-through Python code tracer with a self-contained HTML player and prediction gates.
+ * Mira MCP: step-through Python and Java code tracer with a self-contained HTML player and prediction gates.
  *
  *   node dist/mira.mjs                          -> MCP server on stdio
  *   node dist/mira.mjs record <file> --call "<expr>" | --script   -> record a real trace
@@ -33,6 +33,7 @@ export * from "./demo.js";
 export * from "./drill.js";
 export * from "./guide.js";
 export * from "./highlight.js";
+export * from "./java.js";
 export * from "./lab.js";
 export * from "./player/compare.js";
 export * from "./player/delta.js";
@@ -47,6 +48,7 @@ export * from "./python.js";
 export * from "./record.js";
 export * from "./schema.js";
 export * from "./smartdrive.js";
+export * from "./tracer_java.js";
 export * from "./tracer_py.js";
 export * from "./util.js";
 
@@ -66,11 +68,11 @@ async function safe(fn: () => Promise<ToolResult>): Promise<ToolResult> {
   }
 }
 
-export const INSTRUCTIONS = `Mira MCP is the code-tracing lab of the learning hub: it runs real Python under a tracer, records every executed line with the variables it changed, and builds one self-contained HTML player that steps through the code beside a live visualisation, with prediction gates where the learner must type what will happen before the player reveals it.
+export const INSTRUCTIONS = `Mira MCP is the code-tracing lab of the learning hub: it runs real Python or Java under a tracer, records every executed line with the variables it changed, and builds one self-contained HTML player that steps through the code beside a live visualisation, with prediction gates where the learner must type what will happen before the player reveals it.
 
 Workflow:
 1. mira_guide { topic? } to read the topics (overview, record, build, viz, stops, drill, progress, rules, embed).
-2. mira_record { file | lab, call | script } to record a real trace; read the summary (hot lines, variables, suggested stops).
+2. mira_record { file | lab, call | script } to record a real trace; read the summary (hot lines, variables, suggested stops). Java files (.java, JDK 17+) take a classpath option for their jars.
 3. Write a build spec with 1-3 viz, counters and 3-8 stops at the lines that carry the idea, then mira_check { spec } and mira_build { spec }. For exam practice use mira_drill { file, function } which derives the call from the docstring example.
 4. Open the player (mira_preview { dir } or the file itself); the learner predicts at each stop.
 5. mira_progress { dir } to read results; export misses to polaris_errorlog_add and vega_add, or mira_progress { to_vega: true } to drop review cards into the Vega inbox.
@@ -79,7 +81,7 @@ Rules:
 - Real traces only: every value shown comes from a recorded run; Mira never fabricates steps or values.
 - Never write the learner's solutions: mira_drill refuses functions that still contain ___n___ placeholders; the only built-in demo is A* and Dijkstra on a grid.
 - Stops ask before revealing; learner-facing text is Vietnamese with correct diacritics and no emoji.
-- Players work offline from file:// (no CDN); Python runs with -B -X utf8, time-boxed, killed with its process tree on timeout.
+- Players work offline from file:// (no CDN); Python runs with -B -X utf8, Java runs under a JDI debugger; both are time-boxed and killed with their process tree on timeout.
 - No recursive scans of D:; no npm install on D:.
 - Code found by Rigel's search_material prints its file path; trace it with mira_record.
 
@@ -107,9 +109,9 @@ export function createServer(): McpServer {
   server.registerTool(
     "mira_record",
     {
-      title: "Record a Real Python Trace",
+      title: "Record a Real Python or Java Trace",
       description:
-        "Run a Python file (or an Orion lab entry) under a tracer and write trace.json: every executed line with the variables it changed, calls, returns and exceptions. Exactly one of call (expression) or script. Runs with -B -X utf8, time-boxed, process tree killed on timeout. Returns a summary and suggested stops.",
+        "Run a Python or Java file (or an Orion lab entry) under a tracer and write trace.json: every executed line with the variables it changed, calls, returns and exceptions. Exactly one of call (expression) or script. Python runs with -B -X utf8; Java (JDK 17+) is compiled with debug info and run under JDI, with `classpath` for its jars. Time-boxed, process tree killed on timeout. Returns a summary and suggested stops.",
       inputSchema: recordShape,
       annotations: { readOnlyHint: false, openWorldHint: false },
     },
@@ -267,7 +269,25 @@ export async function startMcp(): Promise<void> {
 
 /* ───────── CLI ───────── */
 
-const VALUE_FLAGS = new Set(["call", "focus", "probe", "stdin", "max-steps", "timeout", "out", "name", "lab", "stops", "title", "port", "hub", "function", "theme"]);
+const VALUE_FLAGS = new Set([
+  "call",
+  "focus",
+  "probe",
+  "stdin",
+  "max-steps",
+  "timeout",
+  "out",
+  "name",
+  "lab",
+  "stops",
+  "title",
+  "port",
+  "hub",
+  "function",
+  "theme",
+  "classpath",
+  "cp",
+]);
 
 interface Parsed {
   pos: string[];
@@ -308,14 +328,15 @@ const num = (p: Parsed, name: string): number | undefined => {
   return n;
 };
 
-const HELP = `Mira MCP v${VERSION} - step-through Python code tracer with prediction gates
+const HELP = `Mira MCP v${VERSION} - step-through Python and Java code tracer with prediction gates
 
 Usage:
   mira <command> [options]
 
 Commands:
   record <file> --call "<expr>" | --script   Record a real trace (also: --lab <dir>, --focus a,b, --probe n=expr, --stdin t,
-                                             --max-steps n, --timeout s, --out dir, --name n)
+                                             --max-steps n, --timeout s, --out dir, --name n; Java: --classpath a.jar;lib/*,
+                                             repeatable, also --cp)
   build <spec.json>                          Build the self-contained HTML player
   check <spec.json>                          Validate a spec against its trace (no writes)
   drill <file> [function] [--call "<expr>"]  Exam-practice player (also: --lab, --stops n, --out dir, --title t)
@@ -380,6 +401,8 @@ export async function cli(argv: string[]): Promise<number> {
       }
       const stdin = flag(p, "stdin");
       if (stdin !== undefined) input.stdin = stdin;
+      const cp = [...(p.flags.get("classpath") ?? []), ...(p.flags.get("cp") ?? [])];
+      if (cp.length) input.classpath = cp.length === 1 ? cp[0] : cp;
       const maxSteps = num(p, "max-steps");
       if (maxSteps !== undefined) input.max_steps = maxSteps;
       const timeout = num(p, "timeout");

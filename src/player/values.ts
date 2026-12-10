@@ -25,6 +25,44 @@ export function pyFloat(x: number): string {
   return /[.e]/.test(s) ? s : `${s}.0`;
 }
 
+/** How values are written: Python repr (default) or Java literals and toString() shapes. */
+export type ValueStyle = "py" | "java";
+let STYLE: ValueStyle = "py";
+
+/** Set once by the player from meta.lang; the Node side passes the style explicitly (reprValue). */
+export function setValueStyle(style: ValueStyle): void {
+  STYLE = style;
+}
+
+/** Java's Double.toString() of a JS number: 2.5, 100.0, 1.0E7, 1.5E-5, NaN, Infinity. */
+export function javaDouble(x: number): string {
+  if (Number.isNaN(x)) return "NaN";
+  if (x === Infinity) return "Infinity";
+  if (x === -Infinity) return "-Infinity";
+  if (x === 0) return Object.is(x, -0) ? "-0.0" : "0.0";
+  const a = Math.abs(x);
+  if (a >= 1e-3 && a < 1e7) {
+    const s = String(x);
+    return s.includes(".") ? s : `${s}.0`;
+  }
+  const [m, e] = x.toExponential().split("e") as [string, string];
+  return `${m.includes(".") ? m : `${m}.0`}E${Number(e)}`;
+}
+
+/** Java string literal of a str. */
+export function javaQuote(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === '"') out += '\\"';
+    else out += ch;
+  }
+  return `"${out}"`;
+}
+
 /** Python repr() of a str. */
 export function pyQuote(s: string): string {
   const quote = s.includes("'") && !s.includes('"') ? '"' : "'";
@@ -225,21 +263,24 @@ export function numOfLoose(v: Val | undefined): number {
   return numOf(v) ?? Number.NaN;
 }
 
-function reprDict(entries: Array<[Val, Val]>, maxItems: number, depth: number): string {
-  const shown = entries.slice(0, maxItems).map(([k, x]) => `${reprInner(k, maxItems, depth + 1)}: ${reprInner(x, maxItems, depth + 1)}`);
+function reprDict(entries: Array<[Val, Val]>, maxItems: number, depth: number, java: boolean): string {
+  const sep = java ? "=" : ": ";
+  const shown = entries
+    .slice(0, maxItems)
+    .map(([k, x]) => `${reprInner(k, maxItems, depth + 1, java)}${sep}${reprInner(x, maxItems, depth + 1, java)}`);
   if (entries.length > maxItems) shown.push("...");
   return `{${shown.join(", ")}}`;
 }
 
-function reprInner(v: Val | undefined, maxItems: number, depth: number): string {
+function reprInner(v: Val | undefined, maxItems: number, depth: number, java: boolean): string {
   if (v === undefined) return "";
-  if (v === null) return "None";
-  if (typeof v === "boolean") return v ? "True" : "False";
-  if (typeof v === "number") return Number.isInteger(v) ? String(v) : pyFloat(v);
-  if (typeof v === "string") return pyQuote(v);
+  if (v === null) return java ? "null" : "None";
+  if (typeof v === "boolean") return java ? String(v) : v ? "True" : "False";
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : java ? javaDouble(v) : pyFloat(v);
+  if (typeof v === "string") return java ? javaQuote(v) : pyQuote(v);
   if (depth > 6) return "...";
   if (Array.isArray(v)) {
-    const shown = v.slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1));
+    const shown = v.slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1, java));
     if (v.length > maxItems) shown.push("...");
     return `[${shown.join(", ")}]`;
   }
@@ -251,30 +292,31 @@ function reprInner(v: Val | undefined, maxItems: number, depth: number): string 
       return String(v.__int__);
     case "__str__": {
       const n = typeof v.n === "number" ? v.n : undefined;
-      return `${pyQuote(String(v.__str__))}...${n !== undefined ? ` (${n} ký tự)` : ""}`;
+      return `${(java ? javaQuote : pyQuote)(String(v.__str__))}...${n !== undefined ? ` (${n} ký tự)` : ""}`;
     }
     case "__list__": {
-      const items = (v.__list__ as Val[]).slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1));
+      const items = (v.__list__ as Val[]).slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1, java));
       const n = typeof v.n === "number" ? v.n : undefined;
       return `[${items.join(", ")}, ...${n !== undefined ? ` (${n})` : ""}]`;
     }
     case "__tuple__": {
       const arr = v.__tuple__ as Val[];
-      const items = arr.slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1));
+      const items = arr.slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1, java));
       if (arr.length > maxItems) items.push("...");
       return items.length === 1 && arr.length === 1 ? `(${items[0]},)` : `(${items.join(", ")})`;
     }
     case "__set__": {
       const arr = v.__set__ as Val[];
-      if (arr.length === 0) return v.frozen ? "frozenset()" : "set()";
-      const items = arr.slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1));
+      if (arr.length === 0) return java ? "[]" : v.frozen ? "frozenset()" : "set()";
+      const items = arr.slice(0, maxItems).map((x) => reprInner(x, maxItems, depth + 1, java));
       if (arr.length > maxItems) items.push("...");
+      if (java) return `[${items.join(", ")}]`;
       const body = `{${items.join(", ")}}`;
       return v.frozen ? `frozenset(${body})` : body;
     }
     case "__dict__": {
       const entries = entriesOf(v) ?? [];
-      return reprDict(entries, maxItems, depth);
+      return reprDict(entries, maxItems, depth, java);
     }
     case "__complex__": {
       const c = v.__complex__ as Val[];
@@ -290,13 +332,14 @@ function reprInner(v: Val | undefined, maxItems: number, depth: number): string 
       const attrs = isPlainObject(v.attrs) ? v.attrs : {};
       const parts = Object.keys(attrs)
         .slice(0, maxItems)
-        .map((k) => `${k}=${reprInner(attrs[k], maxItems, depth + 1)}`);
-      return `${String(v.__obj__)}(${parts.join(", ")})`;
+        .map((k) => `${k}=${reprInner(attrs[k], maxItems, depth + 1, java)}`);
+      // Java: the shape of a record's toString(), Point[x=1, y=2]
+      return java ? `${String(v.__obj__)}[${parts.join(", ")}]` : `${String(v.__obj__)}(${parts.join(", ")})`;
     }
     case "__repr__":
       return String(v.__repr__);
     default:
-      return reprDict(entriesOf(v) ?? [], maxItems, depth);
+      return reprDict(entriesOf(v) ?? [], maxItems, depth, java);
   }
 }
 
@@ -321,16 +364,24 @@ function reprNd(shape: number[], data: Val[], dtype: string): string {
   return `[${parts.join(", ")}]`;
 }
 
-/** Python-style display of a serialized value; truncated to maxLen characters with an ellipsis. */
+/**
+ * Display of a serialized value in the language of the trace (Python repr by default; the player of a Java trace
+ * calls setValueStyle("java")); truncated to maxLen characters with an ellipsis.
+ */
 export function pyRepr(v: Val | undefined, maxLen = 200, maxItems = 24): string {
-  const s = reprInner(v, maxItems, 0);
+  return reprValue(v, STYLE, maxLen, maxItems);
+}
+
+/** Display of a serialized value in an explicit style (the Node side formats Java results with "java"). */
+export function reprValue(v: Val | undefined, style: ValueStyle, maxLen = 200, maxItems = 24): string {
+  const s = reprInner(v, maxItems, 0, style === "java");
   return s.length > maxLen ? `${s.slice(0, Math.max(1, maxLen - 1))}...` : s;
 }
 
 /** Stable text key for a serialized value (dict keys, node ids, set membership). */
 export function keyText(v: Val | undefined): string {
   if (typeof v === "string") return v;
-  return reprInner(v, 1000, 0);
+  return reprInner(v, 1000, 0, STYLE === "java");
 }
 
 export const hasKey = hasOwn;

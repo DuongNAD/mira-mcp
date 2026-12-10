@@ -6,7 +6,7 @@ export const GUIDE_DOCS: Record<GuideTopic, string> = {
 
 Mira là phòng dò code trong hệ sinh thái học tập của người học (DuongNAD). Đặt theo Mira (omicron Ceti, "kỳ diệu"), ngôi sao biến quang đầu tiên được biết: độ sáng đổi theo thời gian, giống trạng thái chương trình đổi theo từng dòng.
 
-Mira chạy mã Python thật dưới bộ dò (sys.settrace), ghi lại từng dòng được chạy cùng các biến thay đổi, rồi tạo MỘT tệp HTML tự chứa để phát lại từng dòng bên cạnh hình minh hoạ (mảng, lưới, đồ thị, vector trạng thái, đồ thị đường, bảng, ngăn xếp, hàng đợi, heap). Ở các điểm dừng, người học phải gõ dự đoán trước, rồi player mới hé lộ giá trị thật.
+Mira chạy mã Python thật dưới bộ dò (sys.settrace), hoặc mã Java thật dưới trình gỡ lỗi JDI, ghi lại từng dòng được chạy cùng các biến thay đổi, rồi tạo MỘT tệp HTML tự chứa để phát lại từng dòng bên cạnh hình minh hoạ (mảng, lưới, đồ thị, vector trạng thái, đồ thị đường, bảng, ngăn xếp, hàng đợi, heap). Ở các điểm dừng, người học phải gõ dự đoán trước, rồi player mới hé lộ giá trị thật.
 
 ## Vì sao
 Nghiên cứu về trực quan hoá thuật toán (Hundhausen, Douglas và Stasko 2002; Naps và cộng sự 2002) cho thấy chỉ xem thụ động giúp rất ít; học đến từ việc tham gia: dự đoán, trả lời, thay đổi. Đọc hiểu code chiếm 440/1000 điểm và gỡ lỗi 280/1000 điểm trong đề COS Pro cấp 2, nên dò code là kỹ năng được chấm nhiều nhất.
@@ -18,7 +18,7 @@ Nghiên cứu về trực quan hoá thuật toán (Hundhausen, Douglas và Stask
 | Aurora Slides | Bài học kiểu keynote: trắc nghiệm, slide dự đoán và dò code, sự kiện tiến độ |
 | Vega | Bộ nhớ FSRS và hàng đợi ôn tập duy nhất (hộp thư thẻ) |
 | Orion | Lab thực hành chấm bằng test thật, bậc thang gợi ý, bậc khởi động PRIMM |
-| Mira | Dò code: trace Python thật, trình phát từng dòng có điểm dừng dự đoán |
+| Mira | Dò code: trace Python hoặc Java thật, trình phát từng dòng có điểm dừng dự đoán |
 | Rigel | Gia sư bám tài liệu: trả lời từ tài liệu bài học, có trích dẫn [ref] |
 | Sirius | Vòng thực thi: hạn chót, phân loại việc, hôm nay học gì, bấm giờ, tổng kết tuần |
 | Constellation | Đăng ký MCP, kiểm tra sức khỏe, hợp đồng dữ liệu chung |
@@ -31,7 +31,7 @@ Chủ đề khác: record, build, viz, stops, drill, progress, rules, embed.`,
 
   record: `# mira_record: ghi vết chạy thật
 
-Tham số: file (tệp .py) hoặc lab (thư mục bài lab Orion), call (biểu thức gọi, ví dụ tong_chu_so(-4567)) hoặc script:true (chạy cả tệp như __main__), đúng một trong hai. Tuỳ chọn: focus (tên hàm cần dò; mặc định mọi hàm trong tệp, thêm mã mức module khi script), probes ({tên: biểu thức Python} tính tại mỗi dòng, lỗi cho null), stdin, max_steps (mặc định 2000, tối đa 20000), timeout_sec (mặc định 10, tối đa 120), out_dir (mặc định <thư mục tệp>/mira/<slug>/), name.
+Tham số: file (tệp .py hoặc .java) hoặc lab (thư mục bài lab Orion), call (biểu thức gọi, ví dụ tong_chu_so(-4567)) hoặc script:true (chạy cả tệp: Python như __main__, Java chạy main), đúng một trong hai. Tuỳ chọn: focus (tên hàm cần dò; mặc định mọi hàm trong tệp, thêm mã mức module khi script), probes ({tên: biểu thức Python} tính tại mỗi dòng, lỗi cho null; chỉ Python), stdin, classpath (chỉ Java), max_steps (mặc định 2000, tối đa 20000), timeout_sec (mặc định 10 cho Python, 30 cho Java, tối đa 120), out_dir (mặc định <thư mục tệp>/mira/<slug>/), name.
 
 ## Bộ dò
 - Python chạy với -B -X utf8 (không sinh __pycache__), cwd là thư mục của tệp, bị diệt cả cây tiến trình khi hết giờ (taskkill /T /F trên Windows).
@@ -40,6 +40,16 @@ Tham số: file (tệp .py) hoặc lab (thư mục bài lab Orion), call (biểu
 - Có sự kiện call (vào hàm), return (giá trị trả về), exception (loại và thông điệp).
 - Giá trị được tuần tự hoá an toàn: int, float (nan/inf/số nguyên có dấu .0 được gắn thẻ), str (cắt dài), list/tuple/dict/set, complex, mảng numpy, đối tượng có __dict__. Số nguyên rất lớn giữ nguyên dạng chuỗi.
 - Chạm max_steps thì ngừng ghi nhưng chương trình vẫn chạy nốt (kết quả vẫn có), truncated=true. Vòng lặp vô hạn bị diệt khi hết giờ và báo lỗi rõ; vết một phần vẫn được lưu để xem dòng nào lặp.
+
+## Java
+- Cần JDK 17 trở lên có mô-đun jdk.jdi và jdk.compiler (MIRA_JAVA, rồi JAVA_HOME, rồi java trên PATH). Mira không tải gì.
+- Một chương trình Java một tệp: lớp đầu tiên trong tệp là lớp chính. call là biểu thức Java tính trong lớp đó, với các import của tệp, ví dụ check("Bearer abc") hoặc tong(new int[] {1, 2, 3}); dùng được phương thức và trường static không private (hàm private thì gọi qua một hàm khác hoặc dùng script:true). script:true chạy main của lớp đó.
+- Tệp được biên dịch với -g vào thư mục tạm (không có .class nào cạnh tệp của người học); các lớp khác cùng thư mục được biên dịch theo như chương trình nhiều tệp nhưng không bị dò.
+- classpath: danh sách hoặc một chuỗi nối bằng dấu phân cách của hệ (";" trên Windows). Mỗi mục là thư mục lớp, tệp .jar, thư_mục/* (mọi jar trong thư mục), hoặc toạ độ Maven group:artifact:version đọc từ ~/.m2/repository (MIRA_M2_REPO để đổi). Đường dẫn tương đối tính từ thư mục của tệp. Ví dụ jjwt: ["io.jsonwebtoken:jjwt-api:0.11.5", "io.jsonwebtoken:jjwt-impl:0.11.5", "io.jsonwebtoken:jjwt-jackson:0.11.5", "com.fasterxml.jackson.core:jackson-databind:2.14.2", "com.fasterxml.jackson.core:jackson-core:2.14.2", "com.fasterxml.jackson.core:jackson-annotations:2.14.2"].
+- focus nhận tên phương thức, <init> (hàm dựng), <clinit> (khởi tạo static; mặc định chỉ dò khi script).
+- Bộ dò đặt breakpoint ở từng dòng của các phương thức trong tệp, đọc tham số và biến cục bộ (kể cả this), giá trị trả về và ngoại lệ đi qua mã của tệp. Mã thư viện chạy ở tốc độ thường và không được ghi.
+- Giá trị: kiểu nguyên thuỷ, String, mảng, ArrayList/LinkedList/ArrayDeque/PriorityQueue, HashMap/LinkedHashMap/TreeMap, HashSet/TreeSet, StringBuilder, record và đối tượng của người học (theo trường). Đối tượng khác của JDK chỉ hiện tên kiểu. Player hiện giá trị theo cách viết Java: null, true, "chuỗi", {"a"=1}, Point[x=1, y=2]; biến char hiện là 'c' trong khung Biến.
+- Giới hạn: một vòng lặp viết gọn trên MỘT dòng chỉ ghi một lần cho dòng đó (bộ dò dừng ở đầu dòng, không ở từng bước nhảy ngược); hãy để thân vòng lặp ở dòng riêng. probes và mira_drill chỉ có cho Python. Lỗi biên dịch được báo kèm số dòng (CompileError), System.exit(n) khác 0 báo là SystemExit.
 
 ## Kết quả trả về
 Số bước, hàm đã vào, 15 dòng chạy nhiều nhất, kết quả hoặc lỗi, đầu ra, biến đã thấy kèm kiểu, tối đa 6 điểm dừng gợi ý (biến tích luỹ ở vòng lặp, dòng return, rẽ nhánh).
@@ -92,7 +102,7 @@ Không có viz: player hiện "bảng dò vết" kiểu đề thi (mỗi cột l
 \`\`\`
 - at: {line, hit} (lần thứ hit dòng đó sắp chạy, mặc định 1) hoặc {step} (chỉ số sự kiện trong vết).
 - expect.expr được tính trên trạng thái SAU khi dòng chạy (sự kiện kế tiếp của cùng khung), hoặc dùng expr "return" để hỏi giá trị dòng return trả về. expect.line_next hỏi dòng nào chạy tiếp theo. expect.choice + answer là câu trắc nghiệm (2-6 lựa chọn).
-- Người học gõ literal Python: số, True/False/None, chuỗi có/không nháy, list, tuple, dict, set. 3 và 3.0 bằng nhau (sai số tương đối 1e-9); list và tuple bằng nhau khi các phần tử bằng nhau; set và dict không phân biệt thứ tự.
+- Người học gõ literal Python: số, True/False/None, chuỗi có/không nháy, list, tuple, dict, set. Với vết Java, true/false/null và "chuỗi" cũng được chấp nhận; mảng và List gõ như [1, 2], Map gõ như {"a": 1}. 3 và 3.0 bằng nhau (sai số tương đối 1e-9); list và tuple bằng nhau khi các phần tử bằng nhau; set và dict không phân biệt thứ tự.
 - Phát lại tới điểm dừng (đi tiến, lần đầu) thì player tự dừng và hỏi. "Bỏ qua" tính là một lần chưa đúng; tua qua điểm dừng chưa trả lời cũng đánh dấu bỏ qua.
 - Đặt 3-8 điểm dừng ở những dòng mang ý tưởng: biến tích luỹ ở vòng lặp, rẽ nhánh, giá trị trả về, ranh giới (rỗng, phần tử đầu/cuối). Không hỏi thứ đang hiện sẵn trên màn hình.`,
 
@@ -103,6 +113,7 @@ mira_drill { file | lab, function?, call?, stops? (mặc định 4, tối đa 8)
 \`\`\`
 - Nếu thiếu call, lấy ví dụ đầu tiên trong docstring dạng \`f(args) -> kết quả\` hoặc \`f(args) == kết quả\`; không có thì báo lỗi yêu cầu truyền call.
 - TỪ CHỐI hàm còn chỗ trống ___1___, ___2___: "Hoàn thành chỗ trống trước khi dò code." Mira dò code đã có, không bao giờ viết lời giải thay người học.
+- Chỉ cho tệp Python; với tệp Java dùng mira_record rồi tự viết stops.
 - Dò hàm đó (kèm hàm lồng bên trong), chọn điểm dừng: dòng return (hỏi giá trị trả về) và tối đa (stops - 1) lần cập nhật biến tích luỹ trong vòng lặp (lần đầu, giữa, cuối).
 - Viz: array cho tham số danh sách đầu tiên (kèm con trỏ i, j...), table cho dict. Counter "Vòng lặp" khi có vòng lặp.
 - Kết quả: đường dẫn player và danh sách câu hỏi (không kèm đáp án).`,
@@ -120,14 +131,14 @@ mira_progress { dir? | file?, to_vega?, hub? }
 
   rules: `# Quy tắc của Mira
 
-1. Chỉ vết thật: mọi giá trị hiển thị đến từ lần chạy thật của mã Python; Mira không dựng bước hay giá trị.
+1. Chỉ vết thật: mọi giá trị hiển thị đến từ lần chạy thật của mã Python hoặc Java; Mira không dựng bước hay giá trị.
 2. Không bao giờ viết lời giải cho bài của người học. Demo duy nhất là A* và Dijkstra trên lưới (không thuộc bài tập). mira_drill từ chối hàm còn ___n___.
 3. Câu hỏi đặt trước khi tiết lộ; không hỏi thứ đang hiện sẵn trên màn hình.
 4. Chữ hiển thị cho người học bằng tiếng Việt có dấu, không emoji; biểu tượng là SVG nội tuyến.
 5. Player ngoại tuyến: không CDN, không URL ngoài; phông nhúng dưới dạng data URI.
-6. Python luôn chạy với -B -X utf8, có giới hạn thời gian và bị diệt cả cây tiến trình; stdout/stderr bị giới hạn.
+6. Python luôn chạy với -B -X utf8; Java chạy dưới trình gỡ lỗi JDI và được biên dịch vào thư mục tạm. Cả hai có giới hạn thời gian và bị diệt cả cây tiến trình; stdout/stderr bị giới hạn.
 7. Không quét đệ quy ổ D:; không npm install trên D:; fixture và đầu ra thử nghiệm đặt ở thư mục tạm.
-8. Biến môi trường: MIRA_PYTHON (Python), MIRA_TOOLCHAIN (build), MIRA_HUB (hộp thư Vega), MIRA_SMARTDRIVE=off để tắt hook SmartDrive, MIRA_SMARTDRIVE_CMD để đổi lệnh.`,
+8. Biến môi trường: MIRA_PYTHON (Python), MIRA_JAVA (java của JDK 17+), MIRA_M2_REPO (kho Maven cục bộ cho classpath), MIRA_TOOLCHAIN (build), MIRA_HUB (hộp thư Vega), MIRA_SMARTDRIVE=off để tắt hook SmartDrive, MIRA_SMARTDRIVE_CMD để đổi lệnh.`,
 
   embed: `# Giao thức mira-embed.v1 (nhúng player vào slide Aurora)
 

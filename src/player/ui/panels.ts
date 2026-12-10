@@ -196,11 +196,13 @@ export class VarsPane {
       const v = st.vars[name] as Val;
       if (row.ref !== v || row.text === "") {
         row.ref = v;
-        const text = pyRepr(v, 300, 20);
+        // A Java char is recorded as a one-character string; its type says to show it as a char literal.
+        const isChar = st.types[name] === "char" && typeof v === "string";
+        const text = isChar ? `'${v}'` : pyRepr(v, 300, 20);
         if (text !== row.text) {
           row.text = text;
           row.val.textContent = text;
-          row.val.title = pyRepr(v, 600, 60);
+          row.val.title = isChar ? text : pyRepr(v, 600, 60);
         }
       }
       const typ = name.startsWith("@") ? "probe" : (st.types[name] ?? "");
